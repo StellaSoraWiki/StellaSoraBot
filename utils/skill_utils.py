@@ -71,9 +71,13 @@ def skill_escape_word(o: str) -> str:
 
 
 def skill_escape_color(o: str) -> str:
-    o, _ = re.subn(r'<color=(#[^>]{3,8})>([^<]+)</color>',
-                   lambda m: f"{{{{color|{m.group(1)}|{m.group(2)}}}}}",
-                   o)
+    def to_template(m: re.Match) -> str:
+        return f"{{{{color|{m.group(1)}|{m.group(2)}}}}}"
+
+    o, _ = re.subn(r'<color=(#[^>]{3,8})>([^<]+)</color>', to_template, o)
+    o, _ = re.subn(r'<color=#[^>]{3,8}></color>', '', o)
+    o, _ = re.subn(r'<color=(#[^>]{3,8})>(&Param\d+&)', to_template, o)
+    o, _ = re.subn(r'</?color(=#[^>]{3,8})?>', '', o)
     return o
 
 
