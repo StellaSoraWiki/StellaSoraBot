@@ -187,19 +187,19 @@ def find_sprites_in_dir(variant_dir: Path, variant_name: str) -> list[Sprite]:
     return sprites
 
 
-def process_char_sprites(char: Character | AvgCharacter, char_dir: Path) -> dict[str, list[Sprite]]:
+def process_char_sprites(char: Character | AvgCharacter, char_dir: Path, images: dict[str, list[Sprite]]) -> None:
     image_dir = char_dir / "atlas_png"
-    images: dict[str, list[Sprite]] = {}
-    for variant_dir in image_dir.iterdir():
+    for variant_dir in sorted(image_dir.iterdir()):
         if not variant_dir.is_dir():
             continue
         variant_name = variant_dir.name
+        if variant_name in images:
+            continue
         sprites = find_sprites_in_dir(variant_dir, variant_name)
         if len(sprites) == 0:
             continue
         images[variant_name] = sprites
         process_assets(sprites, char, variant_name)
-    return images
 
 
 def export_sprites() -> dict[str, dict[str, list[Sprite]]]:
@@ -221,9 +221,7 @@ def export_sprites() -> dict[str, dict[str, list[Sprite]]]:
             char = avg_chars.get(reuse_table[dir_name])
         if char is None:
             char = AvgCharacter(char_dir.name, char_dir.name)
-        if char.name in char_sprites:
-            continue
-        char_sprites[char.name] = process_char_sprites(char, char_dir)
+        process_char_sprites(char, char_dir, char_sprites.setdefault(char.name, {}))
     root2 = assets_root / "actor2d/character"
     assert root2.exists()
     for char_name, char in get_characters().items():
