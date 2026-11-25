@@ -18,6 +18,7 @@ from story.parse_story import (
     load_story_config,
     normalize_story_id,
     parse_story_config,
+    parse_story_episode,
     process_text,
     StoryEpisode,
 )
@@ -33,6 +34,7 @@ from utils.wiki_utils import (
 )
 
 MAIN_STORY_PAGE = "Main Story"
+PROLOGUE_BATTLE_ID = "bbm00"
 NUMBERED_LABELS = ("Interlude", "Reminiscence", "The End")
 
 
@@ -56,9 +58,13 @@ class MainStoryChapter:
     chapter_id: int
     number: str | None
     name: str
-    image: str
+    image: str | None
     page_title: str
     stages: list[MainStoryStage]
+
+    @property
+    def is_prologue(self) -> bool:
+        return self.chapter_id == 0
 
 
 def _base_label(index: str) -> str:
@@ -235,9 +241,61 @@ def _order_stages(stages: list[MainStoryStage]) -> list[MainStoryStage]:
     return result
 
 
+def _prologue_battle_data() -> list[dict[str, Any]]:
+    data: list[dict[str, Any]] = []
+    i = 1
+    while (part := load_story_config(f"{PROLOGUE_BATTLE_ID}_{i:02d}")) is not None:
+        data.extend(part)
+        i += 1
+    return data
+
+
+def _prologue_chapter() -> MainStoryChapter:
+    page_title = f"{MAIN_STORY_PAGE}/Prologue"
+    stages = [
+        MainStoryStage(
+            page_title=f"{page_title}/Battle",
+            episode_id=PROLOGUE_BATTLE_ID,
+            parent_episode_ids=(),
+            story_id=0,
+            key=PROLOGUE_BATTLE_ID,
+            label="Battle",
+            title="The Beginning",
+            description="",
+            is_battle=True,
+            requirements=(),
+        )
+    ]
+    for i, story_id in enumerate(("stm00_01", "stm00_02"), start=1):
+        episode = parse_story_config(story_id)
+        assert episode is not None, story_id
+        stages.append(
+            MainStoryStage(
+                page_title=f"{page_title}/{i}",
+                episode_id=story_id,
+                parent_episode_ids=(),
+                story_id=i,
+                key=story_id,
+                label=str(i),
+                title=episode.subtitle,
+                description=episode.description,
+                is_battle=False,
+                requirements=(stages[-1].key,),
+            )
+        )
+    return MainStoryChapter(
+        chapter_id=0,
+        number=None,
+        name="The Beginning",
+        image=None,
+        page_title=page_title,
+        stages=stages,
+    )
+
+
 @cache
 def get_main_story_chapters() -> list[MainStoryChapter]:
-    chapters: list[MainStoryChapter] = []
+    chapters = [_prologue_chapter()]
     name_counts: Counter[str] = Counter()
     for chapter in sorted(autoload("StoryChapter").values(), key=lambda v: v["Id"]):
         if chapter["Type"] == 1:
@@ -268,7 +326,9 @@ def get_main_story_episodes() -> dict[str, StoryEpisode]:
         stage.episode_id: parse_story_config(stage.episode_id)
         for chapter in get_main_story_chapters()
         for stage in chapter.stages
+        if stage.episode_id != PROLOGUE_BATTLE_ID
     }
+    episodes[PROLOGUE_BATTLE_ID] = parse_story_episode(PROLOGUE_BATTLE_ID, _prologue_battle_data())
     return {episode_id: episode for episode_id, episode in episodes.items() if episode is not None}
 
 
@@ -288,8 +348,8 @@ def _chapter_phrase(chapter: MainStoryChapter) -> str:
 def _stage_phrase(stage: MainStoryStage) -> str:
     if stage.label[0].isdigit():
         return f"Stage {stage.label}"
-    if stage.label == "Epilogue":
-        return "the Epilogue"
+    if stage.label in ("Epilogue", "Battle"):
+        return f"the {stage.label}"
     return stage.label
 
 
@@ -381,7 +441,10 @@ def build_chapter_page(
     next_chapter: MainStoryChapter | None,
     existing_text: str,
 ) -> str:
-    intro = f"Chapter {chapter.number}" if chapter.number else "a special chapter"
+    if chapter.number:
+        intro = f"Chapter {chapter.number}"
+    else:
+        intro = "the prologue" if chapter.is_prologue else "a special chapter"
     text = existing_text.strip() or (
         "{{ChapterData\n}}\n"
         f"'''{chapter.name}''' is {intro} of the [[{MAIN_STORY_PAGE}]].\n\n"
@@ -391,7 +454,7 @@ def build_chapter_page(
     chapter_data = find_template_by_name(parsed, "ChapterData")
     assert chapter_data is not None, chapter.page_title
     set_arg(chapter_data, "name", chapter.name)
-    if not chapter_data.has_arg("image"):
+    if chapter.image and not chapter_data.has_arg("image"):
         set_arg(chapter_data, "image", chapter.image)
     if chapter.number:
         set_arg(chapter_data, "number", chapter.number)
@@ -406,7 +469,10 @@ def build_chapter_page(
 def build_main_story_section() -> str:
     lines = ["The main story currently consists of the following chapters:"]
     for chapter in get_main_story_chapters():
-        prefix = f"{chapter.number}." if chapter.number else "Sp."
+        if chapter.number:
+            prefix = f"{chapter.number}."
+        else:
+            prefix = "Prologue:" if chapter.is_prologue else "Sp."
         lines.append(f"* {prefix} {_chapter_link(chapter)}")
     return "\n".join(lines)
 
