@@ -103,6 +103,11 @@ def _gendered_background_pair(bg_image: str) -> tuple[str, str] | None:
 
 
 def _story_background_template(bg_image: str) -> str | None:
+    match = re.fullmatch(r"story_character_(\d+)", bg_image)
+    if match:
+        character = id_to_char(match.group(1))
+        if character is not None:
+            return f"{{{{Story/background | {character.name} Memory Snapshot}}}}"
     if bg_image.startswith("story"):
         return f"{{{{Story/background | {bg_image}}}}}"
     if bg_image in _get_avgbg_names():
