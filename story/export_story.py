@@ -4,13 +4,16 @@ from dataclasses import dataclass, field
 from functools import cache
 from typing import Optional
 
+from pywikibot import Page
+from wikitextparser import parse
+
 from character_info.char_sprite_face import sanitize_css_class
 from character_info.char_sprites import get_avg_characters
 from character_info.characters import id_to_char
 from story.parse_story import get_story_episodes, StoryEpisode, StoryRow
 from story.story_assets import export_story_assets, gendered_image_pair, get_front_object_file_name
 from utils.data_utils import assets_root
-from utils.wiki_utils import save_page
+from utils.wiki_utils import find_section, s, save_page
 
 
 @cache
@@ -513,7 +516,25 @@ def save_story_pages(
     summary: str = "update story",
 ) -> None:
     for page_title, text in pages.items():
-        save_page(page_title, text, summary)
+        page = Page(s, page_title)
+        if page.exists():
+            text = merge_into_story_section(page.text, text)
+        save_page(page, text, summary)
+
+
+def merge_into_story_section(existing: str, generated: str) -> str:
+    parsed = parse(existing)
+    section = find_section(parsed, "Story")
+    if section is None:
+        return generated
+    top, body = generated.split("\n", 1)
+    section.contents = body + "\n"
+    top_name = parse(top).templates[0].normal_name()
+    for template in parsed.sections[0].templates:
+        if template.normal_name() == top_name:
+            template.string = top
+            break
+    return str(parsed)
 
 
 def main():
