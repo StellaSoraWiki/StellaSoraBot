@@ -17,11 +17,12 @@ en_root = data_root / "EN"
 json_root = en_root / "bin"
 strings_root = en_root / "language/en_US"
 
-assets_root = Path("assets") / "assetbundles"
-audio_wav_root = Path("assets/audio")
+assets_dir = Path("assets")
+assets_root = assets_dir / "assetbundles"
+audio_wav_root = assets_dir / "audio"
 
-lua_root = Path("assets/lua")
-sprite_root = Path("assets/sprites")
+lua_root = assets_dir / "lua"
+sprite_root = assets_dir / "sprites"
 
 temp_dir = Path(tempfile.gettempdir()) / "stellasorabot"
 temp_dir.mkdir(parents=True, exist_ok=True)
