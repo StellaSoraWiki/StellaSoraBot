@@ -126,6 +126,7 @@ def get_cab_index() -> dict[str, str]:
     return rebuild_cab_index()
 
 
+@cache
 def rebuild_cab_index() -> dict[str, str]:
     CAB_INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
     # Not get_unity3d_files(): that dedupes by name, dropping patched bundles in
