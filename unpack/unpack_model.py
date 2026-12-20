@@ -123,6 +123,11 @@ def get_cab_index() -> dict[str, str]:
     """
     if CAB_INDEX_PATH.exists():
         return json.loads(CAB_INDEX_PATH.read_text())
+    return rebuild_cab_index()
+
+
+@cache
+def rebuild_cab_index() -> dict[str, str]:
     CAB_INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
     # Not get_unity3d_files(): that dedupes by name, dropping patched bundles in
     # Persistent_Store whose CABs differ from their InstallResource counterparts.
@@ -135,6 +140,7 @@ def get_cab_index() -> dict[str, str]:
             for cab in cabs:
                 index.setdefault(cab, path)
     CAB_INDEX_PATH.write_text(json.dumps(index))
+    get_cab_index.cache_clear()
     print(f"indexed {len(index)} CABs")
     return index
 
@@ -1572,20 +1578,21 @@ def export_3d_models(char_ids: set[str] | None = None,
                      animations: bool = True,
                      overwrite: bool = False,
                      jobs: int | None = None) -> None:
+    tower_output = output_root / "TyrantTower" / "chara" if output_root else None
     output_root = output_root or model_root
     output_root.mkdir(parents=True, exist_ok=True)
     available = set(available_character_ids())
     if char_ids is None:
-        char_ids = available
+        selected_ids = available.copy()
     else:
         for char_id in sorted(char_ids - available):
             print(f"WARNING: No char_{char_id}_models bundle found")
-        char_ids &= available
-    unknown = {char_id for char_id in char_ids if not character_is_known(char_id)}
+        selected_ids = char_ids & available
+    unknown = {char_id for char_id in selected_ids if not character_is_known(char_id)}
     for char_id in sorted(unknown):
         print(f"WARNING: No CharacterSkin entry for {char_id}")
-    char_ids -= unknown
-    if not char_ids:
+    selected_ids -= unknown
+    if not selected_ids:
         return
 
     # Build the CAB index here rather than letting every worker race to write it.
@@ -1593,14 +1600,21 @@ def export_3d_models(char_ids: set[str] | None = None,
     # Characters are independent, and one peaks near 2 GB that UnityPy does not
     # hand back, so give each a process of its own rather than let a worker
     # accumulate several. A fresh one costs half a second against half a minute.
-    workers = min(jobs or max(os.cpu_count() - 4, 4), len(char_ids))
+    workers = min(jobs or max(os.cpu_count() - 4, 4), len(selected_ids))
     work = partial(_export_character, output_root=output_root,
                    animations=animations, overwrite=overwrite)
     with ProcessPoolExecutor(max_workers=workers, max_tasks_per_child=1) as pool:
-        for lines in pool.map(work, sorted(char_ids)):
+        for lines in pool.map(work, sorted(selected_ids)):
             for line in lines:
                 print(line)
     write_index(output_root)
+    if char_ids is None:
+        from unpack.unpack_tyrant_tower import export_tyrant_tower_characters
+        if tower_output is None:
+            export_tyrant_tower_characters(animations=animations, overwrite=overwrite)
+        else:
+            export_tyrant_tower_characters(output_root=tower_output,
+                                           animations=animations, overwrite=overwrite)
 
 
 def _parse_args() -> argparse.Namespace:
