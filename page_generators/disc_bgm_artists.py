@@ -5,10 +5,11 @@ import time
 import requests
 from pywikibot import Page
 from pywikibot.pagegenerators import PreloadingGenerator
+from wikitextparser import parse
 
 from page_generators.discs import Disc, get_discs
 from utils.data_utils import assets_dir, cn_root, load_json_from_path
-from utils.wiki_utils import s, save_page
+from utils.wiki_utils import s, save_page, find_section
 
 BILIBILI_MID = 3546645778139206
 BILIBILI_SEASON_IDS = (6663671, 6792200)
@@ -129,12 +130,12 @@ def save_disc_bgm_artists() -> None:
             print(f"Page {page.title()} does not exist")
             continue
         record, credits = name_to_entry[page.title()]
-        text = re.sub(r"(\{\{DiscBGM}})\n?Credits \(\[https://www\.bilibili\.com/video/[^\n]*\n(\* [^\n]*(\n|$))*", r"\1", page.text)
-        if "{{DiscBGM}}" not in text:
-            print(f"Page {page.title()} has no DiscBGM template")
+        parsed = parse(page.text)
+        section = find_section(parsed, "BGM")
+        if section is None or section.contents.strip() != "{{DiscBGM}}":
             continue
-        text = text.replace("{{DiscBGM}}", "{{DiscBGM}}\n" + _credits_text(record, credits) + "\n", 1)
-        save_page(page, text, "add BGM credits")
+        section.contents = "{{DiscBGM}}\n" + _credits_text(record, credits) + "\n\n"
+        save_page(page, str(parsed), "add BGM credits")
 
 
 def main():

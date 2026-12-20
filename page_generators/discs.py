@@ -306,6 +306,8 @@ def create_disc_pages():
         p.text = f"""{{{{DiscData
 }}}}
 '''{disc.name}''' is a {disc.rarity}-star Disc in Stella Sora.
+
+== BGM ==
 {{{{DiscBGM}}}}
 
 ==Melody Skill==
