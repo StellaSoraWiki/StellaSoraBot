@@ -1,6 +1,8 @@
 import dataclasses
 import enum
 import json
+import re
+from collections import Counter
 from typing import Any
 
 from pywikibot import Site, Page
@@ -40,10 +42,19 @@ def force_section_text(wikitext: WikiText, section_title: str, text: str, prepen
     return False
 
 
+def adds_unresolved_params(page: Page, text: str) -> bool:
+    pattern = r"(?<!\{)\{\d+}"
+    added = Counter(re.findall(pattern, text)) - Counter(re.findall(pattern, page.text))
+    if not added:
+        return False
+    print(f"ERROR: not saving {page.title()} because it adds unresolved params: {dict(added)}")
+    return True
+
+
 def save_page(page: Page | str, text: str, summary: str = "update page"):
     if isinstance(page, str):
         page = Page(s, page)
-    if page.text.strip() != text.strip():
+    if page.text.strip() != text.strip() and not adds_unresolved_params(page, text):
         page.text = text
         page.save(summary=summary)
 
@@ -70,7 +81,7 @@ def save_json_page(page: Page | str, obj, summary: str = "update json page"):
     else:
         original = ""
     modified = dump_json(obj)
-    if original != modified:
+    if original != modified and not adds_unresolved_params(page, modified):
         page.text = modified
         page.save(summary=summary)
 

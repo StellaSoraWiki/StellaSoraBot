@@ -120,7 +120,7 @@ def get_effect_by_type(type1: int, type2: int) -> Effect:
 @cache
 def get_enum_descs() -> dict[tuple[str, int], str]:
     ui_text = autoload("UIText")
-    return {(v['EnumName'], v['Value']): ui_text[v['Key']]['Text']
+    return {(v['EnumName'], v.get('Value', 0)): ui_text[v['Key']]['Text']
             for v in autoload("EnumDesc").values()}
 
 

@@ -87,6 +87,8 @@ login_npc_event_title = {
     'HalfAnniversary': "Half Anniversary",
     'SummerEvent26': "Summer 2026",
     'FirstAnniversary': "First Anniversary",
+    'Xmas26': "Christmas 2026",
+    'NewYear27': "New Year 2027",
 }
 
 npc_voice_title_mapping = {
