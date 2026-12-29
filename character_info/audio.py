@@ -386,27 +386,39 @@ def get_voice_type(title: str) -> int:
 def get_npc_audio() -> dict[str, list[AudioLine]]:
     npc_id_to_name = get_npc_id_to_name()
     result: dict[str, list[AudioLine]] = {name: [] for name in npc_id_to_name.values()}
-    data = autoload("VoDirectory")
-    for k, v in data.items():
+    board_npcs = autoload("BoardNPC")
+    seen_shop_lines: set[tuple[str, str]] = set()
+    for k, v in autoload("VoDirectory").items():
         char_id = v['characterId']
         votype = v['votype']
         source = v['voResource']
         if votype.startswith('login_npc'):
             continue
-        base_id = char_id // 100 if char_id >= 100000 else char_id
-        if base_id not in npc_id_to_name:
-            continue
-        if votype not in npc_voice_title_mapping:
-            continue
+        if 8000 <= char_id < 9000:
+            # Shops reuse trekker lines and may list one shop line under multiple voice types.
+            npc = board_npcs.get(str(char_id))
+            if not npc or '_eventshop_' not in source:
+                continue
+            npc_name = npc['Name']
+            if (npc_name, source) in seen_shop_lines:
+                continue
+            seen_shop_lines.add((npc_name, source))
+            title = "Event Shop"
+            sort_key = len(npc_voice_title_mapping)
+        else:
+            base_id = char_id // 100 if char_id >= 100000 else char_id
+            if base_id not in npc_id_to_name or votype not in npc_voice_title_mapping:
+                continue
+            npc_name = npc_id_to_name[base_id]
+            title = npc_voice_title_mapping[votype]
+            sort_key = list(npc_voice_title_mapping).index(votype)
         transcriptions = get_transcriptions(source)
         if transcriptions is None:
             continue
         tr_jp, tr_cn, translation = transcriptions
-        npc_name = npc_id_to_name[base_id]
-        sort_key = list(npc_voice_title_mapping.keys()).index(votype)
-        result[npc_name].append(AudioLine(
+        result.setdefault(npc_name, []).append(AudioLine(
             id=int(k),
-            title=npc_voice_title_mapping[votype],
+            title=title,
             # Fix missing vo_npc173_twin_greet_002_EX
             source=source.replace("_EX", ""),
             transcription_jp=tr_jp,
