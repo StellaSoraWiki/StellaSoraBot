@@ -43,6 +43,7 @@ class AudioLine:
 class VoiceType(enum.Enum):
     STAR_TOWER = 10
     SUMMIT_SHOW = 11
+    EVENT_CALENDAR = 12
 
 
 @dataclass
@@ -64,6 +65,8 @@ def get_transcriptions(source: str) -> tuple[str, str, str] | None:
         return None
     bubble_data_cn: dict = load_json_from_path(cn_root / "bubble/_cn/BubbleData.json")
     bubble_data_en: dict = load_json_from_path(en_root / "bubble/_en/BubbleData.json")
+    if source.startswith('vo_LoginNpc') and (source not in bubble_data_cn or source not in bubble_data_en):
+        return None
     transcription_jp = process_transcription(bubble_data_jp[source]['text']['female_jp'])
     transcription_cn = process_transcription(bubble_data_cn[source]['text']['female_cn'])
     translation = process_transcription(bubble_data_en[source]['text']['female_jp'])
@@ -140,54 +143,46 @@ star_tower_type_mapping = {
 }
 
 
+def parse_calendar_source(source: str) -> tuple[int, str, int] | None:
+    match = re.fullmatch(r'vo_LoginNpc(\d+)_(.+)_day(\d+)', source)
+    if not match:
+        return None
+    char_id, event, day = match.groups()
+    title = login_npc_event_title.get(event, event)
+    day_number = int(day)
+    return int(char_id), f"{title} Day {day_number}", day_number
+
+
 def append_vo_directory_data(result: dict[int, list[AudioLine]]):
-    existing_sources: set[str] = set()
-    for _, lst in result.items():
-        for line in lst:
-            existing_sources.add(line.source)
-    data = autoload("VoDirectory")
-    for k, v in data.items():
-        voice_id = int(k)
-        source = v['voResource']
-        if source in existing_sources:
-            continue
-        voice_type = v['votype']
+    existing_sources = {line.source for lines in result.values() for line in lines}
 
-        if voice_type.startswith('login_npc_day'):
-            # Event login voice lines
-            m = re.match(r'vo_LoginNpc(\d+)_(.+)_day\d+', source)
-            if m is None:
-                continue
-            char_id = int(m.group(1))
-            event = m.group(2)
-            if event not in login_npc_event_title:
-                print(f"Audio: unknown login NPC event {event!r} in {source}")
-                continue
-            title = login_npc_event_title[event]
-            sort_key = len(voice_title_mapping)
-        else:
-            char_id = v['characterId']
-            if voice_type not in voice_title_mapping:
-                continue
-            title = voice_title_mapping[voice_type]
-            sort_key = list(voice_title_mapping.keys()).index(voice_type)
-
-        if char_id not in result:
-            continue
+    def append(char_id: int, voice_id: int, source: str, title: str, sort_key: int):
+        if char_id not in result or source in existing_sources:
+            return
         transcriptions = get_transcriptions(source)
         if transcriptions is None:
-            continue
-        transcription_jp, transcription_cn, translation = transcriptions
+            return
         result[char_id].append(AudioLine(
-            id=voice_id,
-            title=title,
-            source=source,
-            transcription_jp=transcription_jp,
-            transcription_cn=transcription_cn,
-            translation=translation,
-            voice_type=3,
-            sort_key=sort_key,
+            voice_id, title, source, *transcriptions, voice_type=3, sort_key=sort_key,
         ))
+
+    calendar_ids = {}
+    for k, v in autoload("VoDirectory").items():
+        source = v['voResource']
+        voice_type = v['votype']
+        if voice_type.startswith('login_npc_day'):
+            calendar_ids[source] = int(k)
+        elif voice_type in voice_title_mapping:
+            append(v['characterId'], int(k), source, voice_title_mapping[voice_type],
+                   list(voice_title_mapping).index(voice_type))
+
+    # Reused NPC/day slots overwrite older VoDirectory rows. BubbleData
+    # still has their sources, and get_transcriptions requires a JP entry.
+    bubbles = load_json_from_path(jp_root / "bubble/_jp/BubbleData.json") or {}
+    for source in sorted(key for key in bubbles if key.startswith('vo_LoginNpc')):
+        if parsed := parse_calendar_source(source):
+            char_id, title, _ = parsed
+            append(char_id, calendar_ids.get(source, 0), source, title, len(voice_title_mapping))
 
 
 @cache
@@ -387,24 +382,30 @@ def get_npc_audio() -> dict[str, list[AudioLine]]:
     npc_id_to_name = get_npc_id_to_name()
     result: dict[str, list[AudioLine]] = {name: [] for name in npc_id_to_name.values()}
     board_npcs = autoload("BoardNPC")
-    seen_shop_lines: set[tuple[str, str]] = set()
+    seen_board_lines: set[tuple[str, str]] = set()
     for k, v in autoload("VoDirectory").items():
         char_id = v['characterId']
         votype = v['votype']
         source = v['voResource']
-        if votype.startswith('login_npc'):
-            continue
-        if 8000 <= char_id < 9000:
-            # Shops reuse trekker lines and may list one shop line under multiple voice types.
+        calendar = votype.startswith('login_npc')
+        if calendar or 8000 <= char_id < 9000:
             npc = board_npcs.get(str(char_id))
-            if not npc or '_eventshop_' not in source:
+            if not npc:
                 continue
             npc_name = npc['Name']
-            if (npc_name, source) in seen_shop_lines:
+            if calendar:
+                parsed = parse_calendar_source(source)
+                if not parsed:
+                    continue
+                _, title, sort_key = parsed
+            elif '_eventshop_' in source:
+                title = "Event Shop"
+                sort_key = len(npc_voice_title_mapping)
+            else:
                 continue
-            seen_shop_lines.add((npc_name, source))
-            title = "Event Shop"
-            sort_key = len(npc_voice_title_mapping)
+            if (npc_name, source) in seen_board_lines:
+                continue
+            seen_board_lines.add((npc_name, source))
         else:
             base_id = char_id // 100 if char_id >= 100000 else char_id
             if base_id not in npc_id_to_name or votype not in npc_voice_title_mapping:
@@ -420,11 +421,11 @@ def get_npc_audio() -> dict[str, list[AudioLine]]:
             id=int(k),
             title=title,
             # Fix missing vo_npc173_twin_greet_002_EX
-            source=source.replace("_EX", ""),
+            source=source if calendar else source.replace("_EX", ""),
             transcription_jp=tr_jp,
             transcription_cn=tr_cn,
             translation=translation,
-            voice_type=get_voice_type(votype),
+            voice_type=VoiceType.EVENT_CALENDAR.value if calendar else get_voice_type(votype),
             sort_key=sort_key,
         ))
     append_star_tower_data(result)
@@ -433,7 +434,7 @@ def get_npc_audio() -> dict[str, list[AudioLine]]:
 
 
 def get_npc_audio_pages() -> dict[str, Page]:
-    npc_names = list(get_npc_id_to_name().values())
+    npc_names = sorted(get_npc_audio())
     gen = PreloadingGenerator(Page(s, name + "/audio") for name in npc_names)
     return {page.title().split("/")[0]: page for page in gen}
 
@@ -457,12 +458,19 @@ def sections_to_templates(page: Page, sections: dict[str, list[AudioLine]]) -> d
     if not page.exists():
         return result
     new_titles = {line.title for lines in sections.values() for line in lines}
+    calendar_files = {line.file_page("jp") for lines in sections.values() for line in lines
+                      if line.source.startswith("vo_LoginNpc")}
     for section in parse(page.text).sections:
         if not section.title:
             continue
         heading = section.title.strip()
         deleted_rows = [str(t) for t in find_templates_by_name(section, "AudioRow")
-                        if (arg := t.get_arg("title")) is not None and arg.value.strip() not in new_titles]
+                        if (arg := t.get_arg("title")) is not None
+                        and arg.value.strip() not in new_titles
+                        # A retitled row is not a deleted row: do not
+                        # keep the old title next to the new one.
+                        and ((file_arg := t.get_arg("file_jp")) is None
+                             or file_arg.value.strip() not in calendar_files)]
         if deleted_rows:
             result[heading] = "\n".join(r for r in [result.get(heading, ""), *deleted_rows] if r)
     return result
@@ -482,7 +490,9 @@ def generate_audio_page():
         for line in lines:
             lines_by_type[line.voice_type].append(line)
         if char.name in npc_audio:
-            npc_lines = npc_audio[char.name]
+            existing_sources = {line.source for line in lines if line.source.startswith('vo_LoginNpc')}
+            npc_lines = [line for line in npc_audio[char.name]
+                         if line.source not in existing_sources]
             upload_audio_files(char.name, npc_lines)
             lines_by_type[3].extend(npc_lines)
         sections = sections_to_templates(page, {
@@ -521,6 +531,7 @@ def generate_npc_audio_page():
             0: "Voice lines",
             VoiceType.STAR_TOWER.value: "Ascension voice lines",
             VoiceType.SUMMIT_SHOW.value: "Summit Show voice lines",
+            VoiceType.EVENT_CALENDAR.value: "Event calendar voice lines",
         }
 
         buckets: dict[int, list[AudioLine]] = defaultdict(list)
