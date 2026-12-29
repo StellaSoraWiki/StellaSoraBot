@@ -68,7 +68,8 @@ def get_transcriptions(source: str) -> tuple[str, str, str] | None:
     if source.startswith('vo_LoginNpc') and (source not in bubble_data_cn or source not in bubble_data_en):
         return None
     transcription_jp = process_transcription(bubble_data_jp[source]['text']['female_jp'])
-    transcription_cn = process_transcription(bubble_data_cn[source]['text']['female_cn'])
+    transcription_cn = (process_transcription(bubble_data_cn[source]['text']['female_cn'])
+                        if source in bubble_data_cn else '')
     translation = process_transcription(bubble_data_en[source]['text']['female_jp'])
     return transcription_jp, transcription_cn, translation
 
@@ -164,14 +165,20 @@ def parse_calendar_source(source: str) -> tuple[int, str, int] | None:
 def append_vo_directory_data(result: dict[int, list[AudioLine]]):
     existing_sources = {line.source for lines in result.values() for line in lines}
 
-    def append(char_id: int, voice_id: int, source: str, title: str, sort_key: int):
+    def append(char_id: int, voice_id: int, source: str, title: str, sort_key: int, voice_type: int = 3):
         if char_id not in result or source in existing_sources:
             return
         transcriptions = get_transcriptions(source)
         if transcriptions is None:
             return
-        result[char_id].append(AudioLine(
-            voice_id, title, source, *transcriptions, voice_type=3, sort_key=sort_key,
+        lines = result[char_id]
+        index = len(lines)
+        if voice_type == 2:
+            # Pages use list order. Keep extra takes with the archive ultimates.
+            index = next((i for i, line in enumerate(lines)
+                          if line.voice_type == 2 and '_combat_ultskill_' not in line.source), index)
+        lines.insert(index, AudioLine(
+            voice_id, title, source, *transcriptions, voice_type=voice_type, sort_key=sort_key,
         ))
 
     calendar_ids = {}
@@ -187,10 +194,13 @@ def append_vo_directory_data(result: dict[int, list[AudioLine]]):
     # Reused NPC/day slots overwrite older VoDirectory rows. BubbleData
     # still has their sources, and get_transcriptions requires a JP entry.
     bubbles = load_json_from_path(jp_root / "bubble/_jp/BubbleData.json") or {}
-    for source in sorted(key for key in bubbles if key.startswith('vo_LoginNpc')):
+    for source in sorted(bubbles):
         if parsed := parse_calendar_source(source):
             char_id, title, _ = parsed
             append(char_id, calendar_ids.get(source, 0), source, title, len(voice_title_mapping))
+        elif ult := re.fullmatch(r'vo_(\d+)_combat_ultskill_(\d+)', source):
+            char_id, take = map(int, ult.groups())
+            append(char_id, 0, source, f"Ultimate Battle Cry {take}", take, voice_type=2)
 
 
 @cache
