@@ -131,6 +131,14 @@ npc_voice_title_mapping = {
     'TrekkerVersus_normalG': "TrekkerVersus_normalG",
     'TrekkerVersus_smallG': "TrekkerVersus_smallG",
     'TrekkerVersus_victory': "TrekkerVersus_victory",
+    'greet_th_hunt0': "Greeting (Hunt)",
+    'greet_th_trace0': "Greeting (Trace 1)",
+    'greet_th_trace1': "Greeting (Trace 2)",
+    'poster_th_hunt0': "Conversation (Hunt)",
+    'poster_th_trace0': "Conversation (Trace 1)",
+    'poster_th_trace1': "Conversation (Trace 2)",
+    'heal': "Heal",
+    'twin_effect': "Twin Effect",
 }
 
 star_tower_type_mapping = {
@@ -320,7 +328,7 @@ def get_npc_id_to_name() -> dict[int, str]:
     board_data = autoload("BoardNPC")
     for v in board_data.values():
         npc_id = v['Id']
-        if 9000 <= npc_id < 100000 and npc_id not in result:
+        if npc_id >= 9000 and npc_id not in result:
             result[npc_id] = v['Name']
     return result
 
@@ -407,15 +415,18 @@ def get_npc_audio() -> dict[str, list[AudioLine]]:
                 continue
             seen_board_lines.add((npc_name, source))
         else:
-            base_id = char_id // 100 if char_id >= 100000 else char_id
-            if base_id not in npc_id_to_name or votype not in npc_voice_title_mapping:
+            npc_name = npc_id_to_name.get(char_id)
+            if npc_name is None and char_id >= 100000:
+                npc_name = npc_id_to_name.get(char_id // 100)
+            if npc_name is None or votype not in npc_voice_title_mapping:
                 continue
-            npc_name = npc_id_to_name[base_id]
             title = npc_voice_title_mapping[votype]
             sort_key = list(npc_voice_title_mapping).index(votype)
         transcriptions = get_transcriptions(source)
         if transcriptions is None:
-            continue
+            if votype != 'heal' or char_id != 9172:
+                continue
+            transcriptions = ("", "", "")
         tr_jp, tr_cn, translation = transcriptions
         result.setdefault(npc_name, []).append(AudioLine(
             id=int(k),
