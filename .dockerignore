@@ -2,6 +2,7 @@
 vendor/
 __pycache__
 assets/
+apicache/
 user-config.py
 user-passwords.py
 *.log
