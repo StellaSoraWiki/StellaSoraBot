@@ -109,12 +109,17 @@ class SkillParam:
 
 
 def get_effect_by_type(type1: int, type2: int) -> Effect:
-    effects = [e for e in get_effects() if e.type1 == type1 and e.type2 == type2]
-    if len(effects) == 0:
-        effects = [e for e in get_effects() if e.type1 == type1]
-    if len(effects) == 0:
+    fallback = None
+    for effect in get_effects():
+        if effect.type1 != type1:
+            continue
+        if fallback is None:
+            fallback = effect
+        if effect.type2 == type2:
+            return effect
+    if fallback is None:
         raise RuntimeError(f"No effect description for type {type1}/{type2}")
-    return effects[0]
+    return fallback
 
 
 @cache
