@@ -15,20 +15,27 @@ from UnityPy.files import ObjectReader
 from unpack.unpack_paths import vendor_library_dir, unity_asset_dir_2, unity_asset_dir_1
 
 T = TypeVar("T")
+ObjectMapper = Callable[[ObjectReader, Environment], T]
 
 
 def native_exe(path: Path) -> Path:
     return path.with_suffix(".exe") if os.name == "nt" else path
 
 
-def for_each_object(f: Path, mapper: Callable[[ObjectReader, Environment], T]) -> list[T]:
+def for_each_object(
+    f: Path,
+    mapper: ObjectMapper | tuple[ObjectMapper, ...],
+) -> list[T]:
     env = UnityPy.load(str(f))
     try:
         result: list[T] = []
-        for obj in env.objects:
-            r = mapper(obj, env)
-            if r is not None:
-                result.append(r)
+        mappers = mapper if isinstance(mapper, tuple) else (mapper,)
+        objects = tuple(env.objects)
+        for current_mapper in mappers:
+            for obj in objects:
+                r = current_mapper(obj, env)
+                if r is not None:
+                    result.append(r)
     finally:
         del env
         gc.collect()
@@ -51,7 +58,11 @@ def get_unity3d_files() -> list[Path]:
     return [f for _, f in files.values()]
 
 
-def asset_map(files: list[Path], mapper: Callable[[ObjectReader, Environment], T], max_workers: int | None = None) -> list[T]:
+def asset_map(
+    files: list[Path],
+    mapper: ObjectMapper | tuple[ObjectMapper, ...],
+    max_workers: int | None = None,
+) -> list[T]:
     if max_workers is None:
         max_workers = max(os.cpu_count() - 4, 4)
     print(f"Processing {len(files)} files...")

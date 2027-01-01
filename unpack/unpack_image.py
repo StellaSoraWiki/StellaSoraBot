@@ -85,8 +85,7 @@ def export_image_metadata(obj: ObjectReader, path: Path) -> None:
 
 def export_images():
     files = get_unity3d_files()
-    asset_map(files, texture2d_export)
-    asset_map(files, sprite_export)
+    asset_map(files, (texture2d_export, sprite_export))
 
 
 if __name__ == "__main__":
