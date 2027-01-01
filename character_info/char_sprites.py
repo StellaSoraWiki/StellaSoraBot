@@ -61,42 +61,72 @@ def content_bbox(image: Image.Image) -> tuple[int, int, int, int] | None:
     as content and hands back nearly the full frame, so drop the faint pixels and any
     remaining speck too small to be art before measuring.
     """
-    mask = np.array(image.getchannel("A")) > 8
+    mask = np.asarray(image.getchannel("A")) > 8
     labels, count = ndimage.label(mask)
     if count == 0:
         return None
-    sizes = ndimage.sum(mask, labels, range(1, count + 1))
-    kept = np.concatenate(([False], sizes >= 16))[labels]
-    ys, xs = np.nonzero(kept)
+    if count == 1:
+        if np.count_nonzero(mask) < 16:
+            return None
+    else:
+        keep_label = np.bincount(labels.ravel()) >= 16
+        keep_label[0] = False
+        mask = keep_label[labels]
+    xs = np.flatnonzero(mask.any(axis=0))
     if len(xs) == 0:
         return None
-    return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    ys = np.flatnonzero(mask.any(axis=1))
+    return int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1
 
 
 def compose(base: Sprite, top: Sprite, out: Path) -> None:
-    base_image = Image.open(base.source).convert("RGBA")
-    top_image = Image.open(top.source).convert("RGBA")
+    with Image.open(base.source) as source:
+        base_image = source.convert("RGBA")
+    with Image.open(top.source) as source:
+        top_image = source.convert("RGBA")
 
-    canvas_size = (4096, 4096)
-    canvas_color = (0, 0, 0, 0)
-
+    canvas_width, canvas_height = 4096, 4096
     anchor_x, anchor_y = 1024, 1024
-    canvas1 = Image.new("RGBA", canvas_size, canvas_color)
-    canvas1.paste(base_image, (anchor_x, anchor_y))
 
+    base_width, base_height = base_image.size
+    top_width, top_height = top_image.size
     if base_image.size == top_image.size:
         off_x, off_y = 0, 0
     else:
-        base_height = base_image.size[1]
-        top_height = top_image.size[1]
         off_x, off_y = compute_offsets(base.json_data, top.json_data, base_height, top_height)
-    canvas2 = Image.new("RGBA", canvas_size, canvas_color)
-    canvas2.paste(top_image, (anchor_x + off_x, anchor_y + off_y))
 
-    combined = Image.alpha_composite(canvas1, canvas2)
+    # Only pixels within the clipped layer rectangles can affect the result.
+    left, upper = anchor_x, anchor_y
+    right = min(canvas_width, anchor_x + base_width)
+    lower = min(canvas_height, anchor_y + base_height)
+    top_x, top_y = anchor_x + off_x, anchor_y + off_y
+    top_left, top_upper = max(0, top_x), max(0, top_y)
+    top_right = min(canvas_width, top_x + top_width)
+    top_lower = min(canvas_height, top_y + top_height)
+    top_visible = top_left < top_right and top_upper < top_lower
+    if top_visible:
+        left, upper = min(left, top_left), min(upper, top_upper)
+        right, lower = max(right, top_right), max(lower, top_lower)
+
+    combined = Image.new("RGBA", (right - left, lower - upper))
+    combined.paste(base_image, (anchor_x - left, anchor_y - upper))
+    base_image.close()
+    if top_visible:
+        combined.alpha_composite(
+            top_image,
+            (top_left - left, top_upper - upper),
+            (top_left - top_x, top_upper - top_y, top_right - top_x, top_lower - top_y),
+        )
+    top_image.close()
+
     bbox = content_bbox(combined)
     if bbox:
         combined = combined.crop(bbox)
+    elif combined.size != (canvas_width, canvas_height):
+        # Preserve the full frame and faint pixels when no component passes the filter.
+        canvas = Image.new("RGBA", (canvas_width, canvas_height))
+        canvas.paste(combined, (left, upper))
+        combined = canvas
     combined.save(out)
     print(f"Saved {out}")
 
