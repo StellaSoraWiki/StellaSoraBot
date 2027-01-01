@@ -1,12 +1,31 @@
+from contextlib import contextmanager
 import json
 from io import BytesIO
+from multiprocessing import Lock
 from pathlib import Path
+from typing import Iterator
 
 from UnityPy import Environment
 from UnityPy.enums import ClassIDType
 from UnityPy.files import ObjectReader
 
 from unpack.unpack_utils import UnityJsonEncoder, asset_map, get_unity3d_files
+
+_image_output_lock = None
+
+
+def _set_image_output_lock(lock) -> None:
+    global _image_output_lock
+    _image_output_lock = lock
+
+
+@contextmanager
+def _locked_image_output() -> Iterator[None]:
+    if _image_output_lock is None:
+        yield
+        return
+    with _image_output_lock:
+        yield
 
 
 def image_export(obj: ObjectReader, _: Environment, type_filter: ClassIDType | None) -> None:
@@ -22,9 +41,21 @@ def image_export(obj: ObjectReader, _: Environment, type_filter: ClassIDType | N
     path = Path(obj.container)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Prefer sprites over tex2d
-    image_exported = export_image(obj, path, overwrite=type_filter == ClassIDType.Sprite)
-    if image_exported and obj.type == ClassIDType.Sprite:
-        export_image_metadata(obj, path.with_suffix(".json"))
+    new_image_bytes = _image_bytes(obj, path)
+    if new_image_bytes is None:
+        return
+    is_sprite = obj.type == ClassIDType.Sprite
+    metadata_path = path.with_suffix(".json")
+    with _locked_image_output():
+        image_exported = _publish_image(
+            path,
+            new_image_bytes,
+            overwrite=is_sprite,
+        )
+        if image_exported and is_sprite:
+            metadata = _image_metadata(obj, metadata_path)
+            if metadata is not None:
+                _publish_metadata(metadata_path, metadata)
 
 
 def texture2d_export(obj: ObjectReader, env: Environment) -> None:
@@ -36,14 +67,25 @@ def sprite_export(obj: ObjectReader, env: Environment) -> None:
 
 
 def export_image(obj: ObjectReader, path: Path, overwrite: bool = True) -> bool:
+    new_image_bytes = _image_bytes(obj, path)
+    if new_image_bytes is None:
+        return False
+    with _locked_image_output():
+        return _publish_image(path, new_image_bytes, overwrite)
+
+
+def _image_bytes(obj: ObjectReader, path: Path) -> bytes | None:
     try:
         data = obj.read()
         buffer = BytesIO()
         data.image.save(buffer, format='png')
-        new_image_bytes = buffer.getvalue()
+        return buffer.getvalue()
     except Exception as e:
         print(f"Failed to save {path}: {e}")
-        return False
+        return None
+
+
+def _publish_image(path: Path, new_image_bytes: bytes, overwrite: bool) -> bool:
     if path.exists():
         if not overwrite:
             return True
@@ -61,14 +103,29 @@ def export_image(obj: ObjectReader, path: Path, overwrite: bool = True) -> bool:
 
 
 def export_image_metadata(obj: ObjectReader, path: Path) -> None:
+    data = _image_metadata(obj, path)
+    if data is None:
+        return
+    with _locked_image_output():
+        _publish_metadata(path, data)
+
+
+def _image_metadata(obj: ObjectReader, path: Path) -> str | None:
+    try:
+        return json.dumps(
+            obj.read_typetree(),
+            indent=4,
+            ensure_ascii=False,
+            cls=UnityJsonEncoder,
+        )
+    except Exception as e:
+        print(f"Failed to save {path}: {e}")
+
+
+def _publish_metadata(path: Path, data: str) -> None:
     def dump(d) -> str:
         return json.dumps(d, indent=4, ensure_ascii=False, cls=UnityJsonEncoder)
 
-    try:
-        data = dump(obj.read_typetree())
-    except Exception as e:
-        print(f"Failed to save {path}: {e}")
-        return
     if path.exists():
         try:
             with open(path, "r") as f:
@@ -85,8 +142,13 @@ def export_image_metadata(obj: ObjectReader, path: Path) -> None:
 
 def export_images():
     files = get_unity3d_files()
-    asset_map(files, texture2d_export)
-    asset_map(files, sprite_export)
+    output_lock = Lock()
+    asset_map(
+        files,
+        (texture2d_export, sprite_export),
+        initializer=_set_image_output_lock,
+        initargs=(output_lock,),
+    )
 
 
 if __name__ == "__main__":
