@@ -2,9 +2,11 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from functools import cache
-from typing import Any
+from typing import Any, Callable
 
 from pywikibot import Page
+from pywikibot.exceptions import EditConflictError, NoPageError
+from pywikibot.pagegenerators import PreloadingGenerator
 from wikitextparser import parse
 
 from story.export_story import (
@@ -360,6 +362,93 @@ def _set_section(text: str, title: str, body: str) -> str:
     return f"{text.rstrip()}\n\n== {title} ==\n{body}"
 
 
+def _story_page(title: str, known_pages: list[Page]) -> Page:
+    """Reuse a Page object for titles Pywikibot considers equivalent."""
+    for page in known_pages:
+        if s.sametitle(page.title(with_section=False), title):
+            return page
+    page = Page(s, title)
+    known_pages.append(page)
+    return page
+
+
+def _save_story_page_requests(
+    requests: list[tuple[Page, Any]],
+    build_text: Callable[[Any, str], str],
+    summary: str,
+) -> None:
+    """Preload unique pages while keeping sequential save and failure order."""
+    occurrences = Counter(id(page) for page, _ in requests)
+    repeated = {page_id for page_id, count in occurrences.items() if count > 1}
+
+    def save_request(
+        page: Page, data: Any, createonly: bool | None = None
+    ) -> None:
+        if createonly is None:
+            createonly = not page.exists()
+        existing_text = page.text if not createonly else ""
+        for attempt in range(2):
+            try:
+                save_page(
+                    page,
+                    build_text(data, existing_text),
+                    summary,
+                    createonly=createonly,
+                )
+                return
+            except EditConflictError:
+                if attempt:
+                    raise
+                try:
+                    existing_text = page.get(force=True)
+                except NoPageError:
+                    existing_text = ""
+                    createonly = True
+                else:
+                    createonly = False
+                page.text = existing_text
+
+    index = 0
+    while index < len(requests):
+        page = requests[index][0]
+        if id(page) in repeated:
+            # Repeated titles share a Page instance and are handled in order,
+            # so a later build sees text from an earlier simulated edit.
+            save_request(*requests[index])
+            index += 1
+            continue
+
+        group: list[tuple[Page, Any]] = []
+        while (
+            index < len(requests)
+            and len(group) < 20
+            and id(requests[index][0]) not in repeated
+        ):
+            group.append(requests[index])
+            index += 1
+
+        # Pywikibot mutates these exact Page objects as responses arrive.
+        # Do not zip its output with the request list: normalized titles,
+        # partial responses and API ordering can change yielded entries.
+        # Let a failed batch propagate: retrying its pages after the batch has
+        # exhausted Pywikibot's retries would double the transport budget.
+        list(
+            PreloadingGenerator(
+                (page for page, _ in group), groupsize=20, quiet=True
+            )
+        )
+
+        # Capture missing status before any page in this group is edited. A
+        # remote creation during the save loop must still use create-only.
+        createonly_by_page = {
+            id(page): not page.exists() for page, _ in group
+        }
+        # Process the original request order. Pages omitted by a partial
+        # preload are still read individually by exists()/text in save_request.
+        for page, data in group:
+            save_request(page, data, createonly_by_page[id(page)])
+
+
 def _jump_target(stage: MainStoryStage) -> str | None:
     data = None if stage.is_battle else load_story_config(stage.key)
     jumps = [row["param"][0] for row in data or () if row.get("cmd") == "JUMP_AVG_ID"]
@@ -479,30 +568,45 @@ def build_main_story_section() -> str:
 
 def save_main_story_stage_pages() -> None:
     transcripts = build_main_story_transcripts()
+    known_pages: list[Page] = []
+    requests: list[tuple[Page, Any]] = []
     for chapter in get_main_story_chapters():
         for stage in _story_stages(chapter):
-            page = Page(s, stage.page_title)
-            text = build_stage_page(
-                chapter,
-                stage,
-                transcripts[stage.page_title],
-                page.text if page.exists() else "",
+            requests.append(
+                (
+                    _story_page(stage.page_title, known_pages),
+                    (chapter, stage, transcripts[stage.page_title]),
+                )
             )
-            save_page(page, text, "update main story transcript")
-        pass
+
+    def build(request: Any, existing_text: str) -> str:
+        chapter, stage, transcript = request
+        return build_stage_page(chapter, stage, transcript, existing_text)
+
+    _save_story_page_requests(requests, build, "update main story transcript")
 
 
 def save_main_story_chapter_pages() -> None:
     chapters = get_main_story_chapters()
+    known_pages: list[Page] = []
+    requests: list[tuple[Page, Any]] = []
     for i, chapter in enumerate(chapters):
-        page = Page(s, chapter.page_title)
-        text = build_chapter_page(
-            chapter,
-            chapters[i - 1] if i > 0 else None,
-            chapters[i + 1] if i < len(chapters) - 1 else None,
-            page.text if page.exists() else "",
+        requests.append(
+            (
+                _story_page(chapter.page_title, known_pages),
+                (
+                    chapter,
+                    chapters[i - 1] if i > 0 else None,
+                    chapters[i + 1] if i < len(chapters) - 1 else None,
+                ),
+            )
         )
-        save_page(page, text, "update main story chapter page")
+
+    def build(request: Any, existing_text: str) -> str:
+        chapter, prev_chapter, next_chapter = request
+        return build_chapter_page(chapter, prev_chapter, next_chapter, existing_text)
+
+    _save_story_page_requests(requests, build, "update main story chapter page")
 
 
 def save_main_story_index() -> None:
