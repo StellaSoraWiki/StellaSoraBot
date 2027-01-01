@@ -14,6 +14,7 @@ from pywikibot.pagegenerators import PreloadingGenerator
 from wikitextparser import Template, parse
 
 from character_info.characters import Character, get_characters, get_character_pages
+from character_info.sound_effects import get_sound_effect_lines
 from utils.audio_utils import compute_audio_distance
 from utils.data_utils import autoload, load_json_from_path, en_root, jp_root, audio_wav_root, temp_dir, cn_root, \
     string_postprocessor
@@ -43,6 +44,7 @@ class AudioLine:
 class VoiceType(enum.Enum):
     STAR_TOWER = 10
     SUMMIT_SHOW = 11
+    SOUND_EFFECT = 4
 
 
 @dataclass
@@ -265,7 +267,8 @@ def wav_to_ogg(wav_path: Path, ogg_path: Path) -> Path:
     return ogg_path
 
 
-def upload_audio_files(char_name: str, audio_lines: list[AudioLine]) -> None:
+def upload_audio_files(char_name: str, audio_lines: list[AudioLine],
+                       category: str = "voice lines") -> None:
     upload_requests = []
     ogg_dir = audio_wav_root / 'ogg'
     ogg_dir.mkdir(parents=True, exist_ok=True)
@@ -282,7 +285,7 @@ def upload_audio_files(char_name: str, audio_lines: list[AudioLine]) -> None:
             upload_requests.append(UploadRequest(
                 source=ogg_file,
                 target=FilePage(s, target_page),
-                text=f"[[Category:{char_name} voice lines]]",
+                text=f"[[Category:{char_name} {category}]]",
                 summary="upload voice lines"
             ))
     process_uploads(upload_requests, force=True)
@@ -473,9 +476,14 @@ def generate_audio_page():
             npc_lines = npc_audio[char.name]
             upload_audio_files(char.name, npc_lines)
             lines_by_type[3].extend(npc_lines)
+        sound_lines = get_sound_effect_lines(char.id)
+        upload_audio_files(char.name, sound_lines,
+                           category="sound effects")
+        lines_by_type[VoiceType.SOUND_EFFECT.value].extend(sound_lines)
         sections = sections_to_templates(page, {
             "Daily Voice Chat": lines_by_type[1],
             "Combat Voice Chat": lines_by_type[2],
+            "Sound Effects": lines_by_type[VoiceType.SOUND_EFFECT.value],
             "Special Voice Lines": lines_by_type[3],
         })
         result = ["{{TrekkerAudioTop}}",
@@ -485,6 +493,9 @@ def generate_audio_page():
                   "",
                   "==Combat Voice Chat==",
                   sections["Combat Voice Chat"],
+                  "",
+                  "==Sound Effects==",
+                  sections["Sound Effects"],
                   "",
                   "==Special Voice Lines==",
                   sections["Special Voice Lines"],
