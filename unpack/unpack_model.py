@@ -1597,6 +1597,22 @@ def export_3d_models(char_ids: set[str] | None = None,
 
     # Build the CAB index here rather than letting every worker race to write it.
     get_cab_index()
+    if not overwrite:
+        # Mirror the worker's completion checks before paying for a child process.
+        pending = set()
+        for char_id in char_ids:
+            base_slug = slug(character_base_name(char_id))
+            stem = slug(character_display_name(char_id))
+            char_dir = output_root / base_slug
+            model_exists = (char_dir / f"{stem}.glb").exists()
+            animations_exist = (char_dir / f"{stem}.anims.json").exists()
+            if not model_exists or (animations and not animations_exist):
+                pending.add(char_id)
+        char_ids = pending
+        if not char_ids:
+            write_index(output_root)
+            return
+
     # Characters are independent, and one peaks near 2 GB that UnityPy does not
     # hand back, so give each a process of its own rather than let a worker
     # accumulate several. A fresh one costs half a second against half a minute.
