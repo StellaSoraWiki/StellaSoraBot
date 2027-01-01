@@ -66,6 +66,8 @@ def get_all_items() -> dict[int, Item]:
 
 
 def make_item_pages(ids: list[int], content: str = "is an item.", overwrite: bool = False, category: str | None = None) -> None:
+    if not ids:
+        return
     items = get_all_items()
     page_save_requests = []
     upload_requests = []
