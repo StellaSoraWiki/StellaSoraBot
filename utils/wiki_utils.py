@@ -51,12 +51,21 @@ def adds_unresolved_params(page: Page, text: str) -> bool:
     return True
 
 
-def save_page(page: Page | str, text: str, summary: str = "update page"):
+def save_page(
+    page: Page | str,
+    text: str,
+    summary: str = "update page",
+    *,
+    createonly: bool = False,
+):
     if isinstance(page, str):
         page = Page(s, page)
     if page.text.strip() != text.strip() and not adds_unresolved_params(page, text):
         page.text = text
-        page.save(summary=summary)
+        if createonly:
+            page.save(summary=summary, createonly=True)
+        else:
+            page.save(summary=summary)
 
 
 def dump_json(obj):
