@@ -124,13 +124,20 @@ def char_stats_to_template(stats: list[LevelStats],
 
 
 def update_character_stats():
-    for char, page in get_character_pages().items():
-        stats = get_char_stats()[char]
-        adv_materials = get_char_advance_material()[char.id]
-        # This doesn't change depending on char rarity but is the same for everyone
-        affinity_levels = [l.stat_bonuses for l in get_affinity_levels()[CharacterRarity.NORMAL.value]]
-        talent_levels = [t.stat_bonuses for t in get_talent_levels()[char]]
-        t = char_stats_to_template(stats, adv_materials, affinity_levels, talent_levels)
+    pages = get_character_pages()
+    if not pages:
+        return
+
+    stats_by_char = get_char_stats()
+    advancement_materials = get_char_advance_material()
+    affinity_levels = [l.stat_bonuses for l in get_affinity_levels()[CharacterRarity.NORMAL.value]]
+    talent_levels_by_char = get_talent_levels()
+
+    for char, page in pages.items():
+        stats = stats_by_char[char]
+        adv_materials = advancement_materials[char.id]
+        character_talent_levels = [t.stat_bonuses for t in talent_levels_by_char[char]]
+        t = char_stats_to_template(stats, adv_materials, affinity_levels, character_talent_levels)
         parsed = parse(page.text)
         force_section_text(parsed, "Stats", t, prepend="Skills")
         save_page(page, str(parsed), summary="update stats section")
