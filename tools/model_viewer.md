@@ -8,6 +8,7 @@ wiki’s ModelViewer gadget loaded from jsDelivr.
 ```bash
 uv run -m unpack.unpack_model                             # every character and clip
 uv run -m unpack.unpack_model --char-id 13301             # one character
+uv run -m unpack.unpack_model --char-id 917201            # one NPC skin (Beatrixa)
 uv run -m unpack.unpack_model --char-id 13301 --no-animations
 uv run -m unpack.unpack_model --jobs 4                    # fewer characters at once
 
