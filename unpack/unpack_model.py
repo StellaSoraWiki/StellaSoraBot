@@ -5,8 +5,16 @@ plus one `.glb` per animation clip. Standard glTF PBR fields are filled in so th
 files open anywhere, while the full Game/Actor/Toon material state is carried in
 material `extras` for `tools/model_viewer.html`.
 
+Trekkers are named by `CharacterSkin` id and read from the split
+`char_<id>{,_models,_materials,_textures,_animations,_timeline}` bundles.
+NPCs with a real 3D model are named by `NPCSkin` id (Beatrixa 917201,
+Bernina 917301, Virigia 917401) and read from the single
+`npc_npc_<model>.unity3d` bundle `NPCSkin.Model` points at. Both land in
+the same `actor3d/<Name>/` layout, index and animation manifest format.
+
     uv run -m unpack.unpack_model                 # everything
     uv run -m unpack.unpack_model --char-id 13301 # one character
+    uv run -m unpack.unpack_model --char-id 917201 # one NPC skin
 """
 import argparse
 import io
@@ -63,16 +71,85 @@ TARGET_ARRAY, TARGET_ELEMENT = 34962, 34963
 
 MODEL_PARTS = ("models", "materials", "textures")
 
+# The model `NPCSkin` gives a skin with no 3D model of its own: Beatrixa's
+# Streamer skins, Willow, Horizon and others all point at it. Exporting it
+# under each of their names would publish the same placeholder many times.
+NPC_PLACEHOLDER_MODEL = "Actor/NPC/NPC_333/NPC_333"
+
+
+def _npc_skin(char_id: str) -> Optional[dict]:
+    """The `NPCSkin` row for an NPC with its own 3D model, else None.
+
+    Most `NPCSkin` rows point at a Trekker's `Actor/Character/...` model,
+    which the Trekker export already covers, or at the placeholder above.
+    Only `Actor/NPC/...` models are new work for this exporter.
+    """
+    skin = autoload("NPCSkin").get(char_id)
+    if skin is None or not str(skin.get("Model", "")).startswith("Actor/NPC/"):
+        return None
+    return None if skin["Model"] == NPC_PLACEHOLDER_MODEL else skin
+
+
+def _npc_board_row(char_id: str, skin: dict) -> Optional[dict]:
+    """The `BoardNPC` row naming an NPC skin, where the name and alias live.
+
+    The row is keyed by skin id for some NPCs (917201) and by the skin's
+    `CharId` for others (913301, whose row is 9133); a row whose
+    `DefaultSkinId` is this skin is the last resort.
+    """
+    board = autoload("BoardNPC")
+    row = board.get(char_id) or board.get(str(skin["CharId"]))
+    if row is not None:
+        return row
+    return next((r for r in board.values()
+                 if str(r.get("DefaultSkinId")) == char_id), None)
+
+
+def _npc_sibling_ids(char_id: str) -> list[str]:
+    """Every exportable NPC skin sharing this one's `BoardNPC` name.
+
+    `NPCSkin.CharId` is the skin's own id for the named NPCs, so it cannot
+    group Beatrixa's Nurse and Healing skins the way `CharacterSkin.CharId`
+    groups a Trekker's outfits. The shared name can.
+    """
+    skin = _npc_skin(char_id)
+    row = _npc_board_row(char_id, skin) if skin is not None else None
+    if row is None:
+        return []
+    siblings = []
+    for skin_id in autoload("NPCSkin"):
+        sibling = _npc_skin(skin_id)
+        if sibling is None:
+            continue
+        sibling_row = _npc_board_row(skin_id, sibling)
+        if sibling_row is not None and sibling_row["Name"] == row["Name"]:
+            siblings.append(skin_id)
+    return sorted(siblings, key=int)
+
+
+def _sibling_skin_ids(char_id: str) -> list[str]:
+    """Every skin of the same character or NPC, for shared-skeleton unions."""
+    skin = autoload("CharacterSkin").get(char_id)
+    if skin is not None:
+        character_id = str(skin["CharId"])
+        return [skin_id for skin_id, s in autoload("CharacterSkin").items()
+                if str(s["CharId"]) == character_id]
+    return _npc_sibling_ids(char_id)
+
 
 def character_is_known(char_id: str) -> bool:
     """Whether the data files describe this id well enough to name it.
 
     Bundles can ship before the data files describing them do, leaving a
     character nothing but its id to be exported under. Those are skipped
-    rather than guessed at.
+    rather than guessed at. An NPC skin is known when it has its own 3D
+    model and a `BoardNPC` row to name it from.
     """
     skin = autoload("CharacterSkin").get(char_id)
-    return skin is not None and str(skin["CharId"]) in autoload("Character")
+    if skin is not None:
+        return str(skin["CharId"]) in autoload("Character")
+    npc = _npc_skin(char_id)
+    return npc is not None and _npc_board_row(char_id, npc) is not None
 
 
 def character_base_name(char_id: str) -> str:
@@ -82,8 +159,10 @@ def character_base_name(char_id: str) -> str:
     after this rather than any particular skin, so that an alt outfit sits
     next to the default it is a variant of.
     """
-    skin = autoload("CharacterSkin")[char_id]
-    return autoload("Character")[str(skin["CharId"])]["Name"]
+    skin = autoload("CharacterSkin").get(char_id)
+    if skin is not None:
+        return autoload("Character")[str(skin["CharId"])]["Name"]
+    return _npc_board_row(char_id, _npc_skin(char_id))["Name"]
 
 
 def character_display_name(char_id: str) -> str:
@@ -93,10 +172,28 @@ def character_display_name(char_id: str) -> str:
     2-digit skin suffix. The default skin (`Type == 1`) takes the character's
     bare name; any other skin appends its own title, in the same
     `Character: Skin` style `CharacterSkin.Name` already uses for the default.
+
+    An NPC skin id is 6 digits and every row is `Type == 1`, so the lowest
+    exportable skin of that name takes the bare name (917201 Nurse, 917301
+    and 917401 Devil) and the rest append their `BoardNPC` alias
+    (`Beatrixa: Healing`, `Bernina: Bunny Girl`).
     """
-    skin = autoload("CharacterSkin")[char_id]
+    skin = autoload("CharacterSkin").get(char_id)
     name = character_base_name(char_id)
-    return name if skin["Type"] == 1 else f"{name}: {skin['Name']}"
+    if skin is not None:
+        return name if skin["Type"] == 1 else f"{name}: {skin['Name']}"
+    if char_id == _npc_sibling_ids(char_id)[0]:
+        return name
+    alias = _npc_board_row(char_id, _npc_skin(char_id)).get("Alias")
+    if not alias:
+        return f"{name}: {char_id}"
+    # Portia's shop/room skins share one alias; without the id they would
+    # take the same label and file name and overwrite each other.
+    aliases = [_npc_board_row(sibling, _npc_skin(sibling)).get("Alias")
+               for sibling in _npc_sibling_ids(char_id)]
+    if aliases.count(alias) > 1:
+        return f"{name}: {alias} {char_id}"
+    return f"{name}: {alias}"
 
 
 def slug(name: str) -> str:
@@ -228,14 +325,27 @@ def load_externals(env: UnityPy.Environment, loaded: set[str]) -> None:
             loaded.add(path)
 
 
+def _npc_bundle_name(skin: dict) -> str:
+    """The one bundle holding an NPC model: `Actor/NPC/NPC_93003/...` is
+    `npc_npc_93003.unity3d`, with no `_models`/`_materials` split."""
+    return f"npc_{skin['Model'].split('/')[2].lower()}.unity3d"
+
+
+def _bundle_names(char_id: str, parts: tuple[str, ...]) -> list[str]:
+    npc = _npc_skin(char_id)
+    if npc is not None:
+        return [_npc_bundle_name(npc)]
+    return [f"char_{char_id}.unity3d"] + [
+        f"char_{char_id}_{part}.unity3d" for part in parts]
+
+
 def load_character_env(char_id: str,
                        parts: tuple[str, ...] = MODEL_PARTS) -> UnityPy.Environment:
     available = {f.name: f for f in get_unity3d_files()}
-    wanted = [f"char_{char_id}.unity3d"] + [
-        f"char_{char_id}_{part}.unity3d" for part in parts]
+    wanted = _bundle_names(char_id, parts)
     paths = [str(available[n]) for n in wanted if n in available]
     if not paths:
-        raise FileNotFoundError(f"no bundles found for char_{char_id}")
+        raise FileNotFoundError(f"no bundles found for {char_id}: {wanted}")
     env = UnityPy.Environment(*paths)
     load_externals(env, set(paths))
     return env
@@ -250,7 +360,15 @@ def find_prefab_root(env: UnityPy.Environment, char_id: str) -> Transform:
     transforms = [o.read() for o in env.objects if o.type.name == "Transform"]
     roots = {t.m_GameObject.read().m_Name: t for t in transforms
              if not (t.m_Father and t.m_Father.m_PathID)}
-    for name in (f"{char_id}_model", char_id):
+    candidates = [f"{char_id}_model", char_id]
+    npc = _npc_skin(char_id)
+    if npc is not None:
+        # `NPCSkin.Model` names the prefab (`NPC_93003_Actor`, and
+        # `NPC_93003_Actor_heal` for the Healing skin in the same bundle),
+        # so it outranks the id-shaped guesses.
+        model = npc["Model"]
+        candidates = [model.rsplit("/", 1)[-1], model.split("/")[2]] + candidates
+    for name in candidates:
         if name in roots:
             return roots[name]
     raise LookupError(f"no model prefab among {sorted(roots)}")
@@ -542,6 +660,23 @@ def available_character_ids() -> list[str]:
     return sorted(ids)
 
 
+def available_npc_ids() -> list[str]:
+    """NPC skins whose model bundle is in the install, lowest id first."""
+    available = {f.name for f in get_unity3d_files()}
+    ids = []
+    for skin_id in autoload("NPCSkin"):
+        skin = _npc_skin(skin_id)
+        if skin is None or _npc_board_row(skin_id, skin) is None:
+            continue
+        if _npc_bundle_name(skin) in available:
+            ids.append(skin_id)
+    return sorted(ids, key=int)
+
+
+def available_model_ids() -> list[str]:
+    return available_character_ids() + available_npc_ids()
+
+
 def write_index(out_dir: Path) -> None:
     """Every character with a model on disk, however it got there.
 
@@ -552,7 +687,7 @@ def write_index(out_dir: Path) -> None:
     what points into them.
     """
     entries = []
-    for char_id in filter(character_is_known, available_character_ids()):
+    for char_id in filter(character_is_known, available_model_ids()):
         base_slug = slug(character_base_name(char_id))
         name = character_display_name(char_id)
         path = out_dir / base_slug / f"{slug(name)}.glb"
@@ -880,6 +1015,14 @@ class AnimationExporter:
     def __init__(self, char_id: str) -> None:
         self.char_id = char_id
         self.id_tokens = {char_id, char_id[:-2]}
+        npc = _npc_skin(char_id)
+        if npc is not None:
+            # NPC clips, where the bundle carries any, are named after the
+            # model (`NPC_93003_...`) rather than the skin, so those tokens
+            # are as redundant in a clip name as a Trekker's id is.
+            model_dir = npc["Model"].split("/")[2]
+            self.id_tokens |= {"npc", "NPC", model_dir, model_dir.lower(),
+                               model_dir.removeprefix("NPC_")}
         self.rest, self.shapes = _skeleton_rest_pose(char_id)
         self.compatible_paths = _character_skeleton_paths(char_id)
         self.character_bones = _character_bone_paths(char_id)
@@ -895,6 +1038,17 @@ class AnimationExporter:
         the other's bones.
         """
         available = {f.name: f for f in get_unity3d_files()}
+        npc = _npc_skin(self.char_id)
+        if npc is not None:
+            # No `_animations`/`_timeline` split: whatever clips an NPC has
+            # ship in its one model bundle. A bundle with none yields an
+            # empty manifest and the viewer opens the bind pose, rather
+            # than an error retried on every run.
+            name = _npc_bundle_name(npc)
+            if name not in available:
+                raise FileNotFoundError(f"no animation bundle for {self.char_id}")
+            env = UnityPy.Environment(str(available[name]))
+            return [(env, self._read_tos(env))]
         # Alternate outfits ship a model but no clips of their own; the last digit
         # is the outfit, and they animate off the default one's bundle.
         sources = []
@@ -1180,11 +1334,8 @@ def _skeleton_rest_pose(
 @cache
 def _character_skeleton_paths(char_id: str) -> frozenset[str]:
     """All skeleton paths that any available outfit of this character uses."""
-    character_id = str(autoload("CharacterSkin")[char_id]["CharId"])
     paths: set[str] = set()
-    for skin_id, skin in autoload("CharacterSkin").items():
-        if str(skin["CharId"]) != character_id:
-            continue
+    for skin_id in _sibling_skin_ids(char_id):
         try:
             rest, _ = _skeleton_rest_pose(skin_id)
         except FileNotFoundError:
@@ -1196,11 +1347,8 @@ def _character_skeleton_paths(char_id: str) -> frozenset[str]:
 @cache
 def _character_bone_paths(char_id: str) -> frozenset[str]:
     """Paths used as bones by skinned meshes in any of this character's outfits."""
-    character_id = str(autoload("CharacterSkin")[char_id]["CharId"])
     paths: set[str] = set()
-    for skin_id, skin in autoload("CharacterSkin").items():
-        if str(skin["CharId"]) != character_id:
-            continue
+    for skin_id in _sibling_skin_ids(char_id):
         try:
             env = load_character_env(skin_id, parts=("models",))
         except FileNotFoundError:
@@ -1581,16 +1729,16 @@ def export_3d_models(char_ids: set[str] | None = None,
     tower_output = output_root / "TyrantTower" / "chara" if output_root else None
     output_root = output_root or model_root
     output_root.mkdir(parents=True, exist_ok=True)
-    available = set(available_character_ids())
+    available = set(available_model_ids())
     if char_ids is None:
         selected_ids = available.copy()
     else:
         for char_id in sorted(char_ids - available):
-            print(f"WARNING: No char_{char_id}_models bundle found")
+            print(f"WARNING: No model bundle found for {char_id}")
         selected_ids = char_ids & available
     unknown = {char_id for char_id in selected_ids if not character_is_known(char_id)}
     for char_id in sorted(unknown):
-        print(f"WARNING: No CharacterSkin entry for {char_id}")
+        print(f"WARNING: No CharacterSkin or NPCSkin entry for {char_id}")
     selected_ids -= unknown
     if not selected_ids:
         return
@@ -1620,7 +1768,8 @@ def export_3d_models(char_ids: set[str] | None = None,
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Export Stella Sora 3D character models and clips to glTF.")
-    parser.add_argument("--char-id", action="append", dest="char_ids")
+    parser.add_argument("--char-id", action="append", dest="char_ids",
+                        help="CharacterSkin id (13301) or NPCSkin id (917201)")
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--no-animations", action="store_true",
                         help="Export models only, skipping their clips")

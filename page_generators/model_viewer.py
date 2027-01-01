@@ -18,7 +18,7 @@ from typing import Any
 import requests
 
 from character_info.characters import get_characters
-from utils.data_utils import assets_root
+from utils.data_utils import assets_root, autoload
 from utils.wiki_utils import save_json_page
 
 model_root = assets_root / "actor3d"
@@ -90,10 +90,14 @@ def build_manifest() -> dict:
     """
     index = json.loads((model_root / "index.json").read_text())
     characters = get_characters()
+    # NPC models (Beatrixa, Bernina, Virigia) have no Trekker page for
+    # `get_characters()` to return; `BoardNPC` is where their names live.
+    known = set(characters) | {row["Name"]
+                               for row in autoload("BoardNPC").values()}
     grouped: dict[str, list[dict]] = {}
     for entry in index:
         name, _, skin = entry["label"].partition(": ")
-        assert name in characters, f"{entry['label']} is not a character on the wiki"
+        assert name in known, f"{entry['label']} is not a character or NPC on the wiki"
         manifest = model_root / entry["file"].replace(".glb", ".anims.json")
         clips = json.loads(manifest.read_text())["clips"] if manifest.exists() else []
         override = PART_OVERRIDES.get(entry["id"], {})
@@ -113,7 +117,10 @@ def build_manifest() -> dict:
             model["clips"] = [as_clip(clip) for clip in clips]
         grouped.setdefault(name, []).append(model)
     for models in grouped.values():
-        base_model = next(model for model in models if not model["skin"])
+        # A lone variant export has no bare-named base to inherit clips
+        # from; it is its own base rather than a StopIteration.
+        base_model = next((model for model in models if not model["skin"]),
+                          models[0])
         for model in models:
             model["base_model"] = base_model["id"]
     return {
