@@ -234,13 +234,7 @@ def get_event_missions() -> dict[int, list[EventMissionGroup]]:
     group_data = get_event_group_rows()
     all_groups = get_all_mission_groups()
 
-    # Build ActivityId → list of mission groups
     activity_to_groups: dict[int, list[EventMissionGroup]] = {}
-    for group in all_groups.values():
-        activity_to_groups.setdefault(group.id // 100, []).append(group)
-
-    # Actually group by ActivityId directly
-    activity_to_groups = {}
     task_group_data = autoload("ActivityTaskGroup")
     for v in task_group_data.values():
         activity_id = v["ActivityId"]
