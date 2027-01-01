@@ -62,12 +62,18 @@ def asset_map(
     files: list[Path],
     mapper: ObjectMapper | tuple[ObjectMapper, ...],
     max_workers: int | None = None,
+    initializer: Callable[..., None] | None = None,
+    initargs: tuple = (),
 ) -> list[T]:
     if max_workers is None:
         max_workers = max(os.cpu_count() - 4, 4)
     print(f"Processing {len(files)} files...")
     result: list[T] = []
-    with ProcessPoolExecutor(max_workers=max_workers) as executor:
+    with ProcessPoolExecutor(
+        max_workers=max_workers,
+        initializer=initializer,
+        initargs=initargs,
+    ) as executor:
         future_to_file = {executor.submit(for_each_object, f, mapper): f for f in files}
         for future in as_completed(future_to_file):
             for res in future.result():
